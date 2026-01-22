@@ -24,6 +24,32 @@ function toAbsoluteUrl(path: string): URL {
   );
 }
 
+export async function postJson(action: string, body: any, query?: Record<string, string>): Promise<any> {
+  const url = new URL(buildActionUrl(action), typeof window === 'undefined' ? 'http://localhost' : window.location.origin);
+  if (query) {
+    for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
+  }
+
+  const r = await fetch(url.toString(), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  });
+
+  const text = await r.text();
+
+  let parsed: any = null;
+  try { parsed = JSON.parse(text); } catch { /* ignore */ }
+
+  if (!r.ok) {
+    const msg = parsed?.error || parsed?.message || text || `HTTP ${r.status}`;
+    throw new Error(msg);
+  }
+
+  return parsed ?? text;
+}
+
+
 async function parseJsonOrText(r: Response): Promise<any> {
   const text = await r.text();
   if (!text) return null;

@@ -2,7 +2,8 @@
 
 import React, { useMemo, useState } from 'react';
 import { CameraPanel, CameraCapture } from './components/CameraPanel';
-import { WorkflowPanel, ResultItem } from './components/WorkflowPanel';
+import { WorkflowPanel } from './components/workflow/WorkflowPanel';
+import type { ResultItem } from './components/workflow/types';
 import { ResultsPanel } from './components/ResultsPanel';
 import { DownloadsPanel } from './components/DownloadsPanel';
 
