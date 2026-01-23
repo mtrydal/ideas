@@ -1,0 +1,1 @@
+export { isAuthed } from '../../auth';
