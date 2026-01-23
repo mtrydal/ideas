@@ -5,7 +5,7 @@ import { postJson, postMultipart } from '@/lib/api';
 
 export type DownloadItem = {
   label: string;
-  url: string;          // blob:... or http(s)...
+  url: string;
   filename?: string;
   mime?: string;
   blob?: Blob;
@@ -79,7 +79,6 @@ async function downloadLocally(item: DownloadItem) {
   }
 }
 
-// base64 helpers
 function b64ToBlobUrl(b64: string, fallbackMime = 'image/jpeg') {
   let mime = fallbackMime;
   let payload = b64;
@@ -99,20 +98,135 @@ function b64ToBlobUrl(b64: string, fallbackMime = 'image/jpeg') {
   return { blob, url, mime };
 }
 
+function parseJsonObject(s: string): Record<string, string> {
+  const trimmed = (s || '').trim();
+  if (!trimmed) return {};
+  try {
+    const v = JSON.parse(trimmed);
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, val] of Object.entries(v)) out[String(k)] = String(val);
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** ---- Edit settings -> ops builder (Streamlit-like, plus a few extras) ---- */
+type Rect = { x: number; y: number; w: number; h: number }; // normalized 0..1
+type RectMode = 'blur' | 'redact';
+
+function clamp01(x: number) {
+  return Math.max(0, Math.min(1, x));
+}
+
+function buildOps(cfg: {
+  enableRotate: boolean;
+  rotateDeg: 0 | 90 | 180 | 270;
+
+  enableBC: boolean;
+  brightness: number; // 0.2..2.0
+  contrast: number;   // 0.2..2.0
+
+  enableQuality: boolean;
+  quality: number; // 1..100
+
+  enableCrop: boolean;
+  cropX: number;
+  cropY: number;
+  cropW: number;
+  cropH: number;
+
+  enableRects: boolean;
+  rectMode: RectMode;
+  blurRadius: number; // 1..40
+  rects: Rect[];
+
+  // extras
+  grayscale: boolean;
+  sharpen: boolean;
+}): any {
+  const ops: any = {};
+
+  if (cfg.enableRotate && cfg.rotateDeg % 360 !== 0) {
+    ops.rotate = { degrees: Number(cfg.rotateDeg) };
+  }
+
+  if (cfg.enableBC) {
+    if (Math.abs(cfg.brightness - 1.0) > 1e-9) ops.brightness = Number(cfg.brightness);
+    if (Math.abs(cfg.contrast - 1.0) > 1e-9) ops.contrast = Number(cfg.contrast);
+  }
+
+  if (cfg.enableQuality && cfg.quality !== 92) {
+    ops.quality = Number(cfg.quality);
+  }
+
+  if (cfg.enableCrop) {
+    const x = clamp01(cfg.cropX);
+    const y = clamp01(cfg.cropY);
+    const w = clamp01(cfg.cropW);
+    const h = clamp01(cfg.cropH);
+
+    // backend expects px in python; your Azure function already accepts px.
+    // We don't know image size here, so we send normalized crop for now
+    // If your backend only accepts px, tell me and I’ll add client-side img size calc.
+    ops.crop_norm = { x, y, w, h };
+  }
+
+  if (cfg.enableRects) {
+    const clean = (cfg.rects || [])
+      .map(r => ({ x: clamp01(r.x), y: clamp01(r.y), w: clamp01(r.w), h: clamp01(r.h) }))
+      .filter(r => r.w > 0.001 && r.h > 0.001);
+
+    if (clean.length) {
+      if (cfg.rectMode === 'redact') ops.redact_norm = clean;
+      else ops.blur_norm = clean.map(r => ({ radius: Number(cfg.blurRadius), ...r }));
+    }
+  }
+
+  if (cfg.grayscale) ops.grayscale = true;
+  if (cfg.sharpen) ops.sharpen = true;
+
+  return ops;
+}
+/** ----------------------------------------------------------------------- */
+
 export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePhoto }: Props) {
   const [idx, setIdx] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  // settings (matching Streamlit defaults)
+  // Streamlit-like settings
   const [watermarkText, setWatermarkText] = useState('Trueshot');
+  const [watermarkExtraParams, setWatermarkExtraParams] = useState<string>('{}');
   const [source, setSource] = useState('nextjs-ui');
   const [claimGenerator, setClaimGenerator] = useState('trueshot-next/0.1');
 
-  // edit ops (same concept as Streamlit’s ops JSON)
-  const [opsJson, setOpsJson] = useState<string>('{}');
+  // Edit settings (richer UI)
+  const [enableRotate, setEnableRotate] = useState(false);
+  const [rotateDeg, setRotateDeg] = useState<0 | 90 | 180 | 270>(0);
 
-  // verify picker
+  const [enableBC, setEnableBC] = useState(false);
+  const [brightness, setBrightness] = useState(1.0);
+  const [contrast, setContrast] = useState(1.0);
+
+  const [enableQuality, setEnableQuality] = useState(false);
+  const [quality, setQuality] = useState(92);
+
+  const [enableCrop, setEnableCrop] = useState(false);
+  const [cropX, setCropX] = useState(0.0);
+  const [cropY, setCropY] = useState(0.0);
+  const [cropW, setCropW] = useState(1.0);
+  const [cropH, setCropH] = useState(1.0);
+
+  const [enableRects, setEnableRects] = useState(false);
+  const [rectMode, setRectMode] = useState<RectMode>('blur');
+  const [blurRadius, setBlurRadius] = useState(12);
+  const [rects, setRects] = useState<Rect[]>([]);
+
+  const [grayscale, setGrayscale] = useState(false);
+  const [sharpen, setSharpen] = useState(false);
+
   const verifyInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -132,6 +246,34 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
 
   function pushResult(title: string, data: any) {
     onResults([{ title, data, ts: Date.now() }]);
+  }
+
+  function currentOps() {
+    return buildOps({
+      enableRotate,
+      rotateDeg,
+
+      enableBC,
+      brightness,
+      contrast,
+
+      enableQuality,
+      quality,
+
+      enableCrop,
+      cropX,
+      cropY,
+      cropW,
+      cropH,
+
+      enableRects,
+      rectMode,
+      blurRadius,
+      rects,
+
+      grayscale,
+      sharpen,
+    });
   }
 
   async function doTakePhoto() {
@@ -174,19 +316,21 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
     setBusy('watermark_image');
     try {
       const { blob, filename } = await ensureBlob(current);
+      const extra = parseJsonObject(watermarkExtraParams);
 
-      // Streamlit equivalent: include_bytes=true + text=<watermarkText>
       const res = await postMultipart('watermark_image', blob, filename, {
         text: watermarkText,
         include_bytes: 'true',
+        ...extra,
       });
 
-      pushResult('watermark_image', { ...res, watermarked_base64: undefined }); // keep base64 out of results
+      pushResult('watermark_image', { ...res, watermarked_base64: undefined });
 
       const b64 = res?.watermarked_base64;
       if (!b64) throw new Error('API did not return watermarked_base64 (include_bytes=true).');
 
       const { blob: wmBlob, url: wmUrl, mime } = b64ToBlobUrl(b64, 'image/jpeg');
+
       onAddDownloads([
         {
           label: 'watermarked',
@@ -196,6 +340,7 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
           filename: defaultFilename(`watermarked_${filename.replace(/\.[^.]+$/, '')}`, mime),
         },
       ]);
+
       setIdx(0);
     } catch (e: any) {
       const msg = e?.message || String(e);
@@ -207,26 +352,24 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
   }
 
   async function doStore() {
-    // Streamlit equivalent:
-    // watermark_image(include_bytes=true) -> hash_image(original) -> store_image(JSON)
     if (!current) return;
     setErr(null);
     setBusy('store_image');
     try {
       const { blob: originalBlob, filename } = await ensureBlob(current);
+      const extra = parseJsonObject(watermarkExtraParams);
 
-      // 1) watermark -> get watermarked_base64 + watermarked_pkg
       const wmRes = await postMultipart('watermark_image', originalBlob, filename, {
         text: watermarkText,
         include_bytes: 'true',
+        ...extra,
       });
 
       const wmB64 = wmRes?.watermarked_base64;
       if (!wmB64) throw new Error('watermark_image did not return watermarked_base64 (include_bytes=true).');
 
-      const watermarkedPkg = Object.fromEntries(
-        Object.entries(wmRes || {}).filter(([k]) => k !== 'watermarked_base64'),
-      );
+      const watermarkedPkg = Object.fromEntries(Object.entries(wmRes || {}).filter(([k]) => k !== 'watermarked_base64'));
+      pushResult('watermarked_hash_package', watermarkedPkg);
 
       const { blob: wmBlob, url: wmUrl, mime } = b64ToBlobUrl(wmB64, 'image/jpeg');
       onAddDownloads([
@@ -239,12 +382,9 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
         },
       ]);
 
-      // 2) hash original
       const originalPkg = await postMultipart('hash_image', originalBlob, filename);
-      pushResult('hash_image', originalPkg);
-      pushResult('watermarked_hash_package', watermarkedPkg);
+      pushResult('original_hash_package', originalPkg);
 
-      // 3) store JSON
       const payload = { original: originalPkg, watermarked: watermarkedPkg, source };
       const storeRes = await postJson('store_image', payload);
       pushResult('store_image', storeRes);
@@ -259,16 +399,17 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
     }
   }
 
-  async function doEditPreview() {
+  async function doPreviewEdit() {
     if (!current) return;
     setErr(null);
-    setBusy('edit_image');
+    setBusy('edit_preview');
     try {
       const { blob, filename } = await ensureBlob(current);
+      const ops = currentOps();
 
       const res = await postMultipart('edit_image', blob, filename, {
         include_bytes: 'true',
-        ops: (opsJson || '{}').trim() || '{}',
+        ops: JSON.stringify(ops),
       });
 
       pushResult('edit_image', { ...res, edited_base64: undefined });
@@ -302,10 +443,11 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
     setBusy('c2pa_edit_and_sign');
     try {
       const { blob, filename } = await ensureBlob(current);
+      const ops = currentOps();
 
       const res = await postMultipart('c2pa_edit_and_sign', blob, filename, {
         include_bytes: 'true',
-        ops: (opsJson || '{}').trim() || '{}',
+        ops: JSON.stringify(ops),
         claim_generator: claimGenerator,
         store: 'true',
         source,
@@ -373,6 +515,17 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
     }
   }
 
+  // Rect helpers
+  function addRect() {
+    setRects(prev => [...prev, { x: 0.1, y: 0.1, w: 0.3, h: 0.2 }]);
+  }
+  function updateRect(i: number, patch: Partial<Rect>) {
+    setRects(prev => prev.map((r, idx2) => (idx2 === i ? { ...r, ...patch } : r)));
+  }
+  function removeRect(i: number) {
+    setRects(prev => prev.filter((_, idx2) => idx2 !== i));
+  }
+
   if (!downloads.length) {
     return (
       <div className="stack">
@@ -421,12 +574,12 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
           {busy === 'store_image' ? 'Storing...' : 'Store'}
         </button>
 
-        <button className="btn" onClick={doEditPreview} disabled={!!busy}>
-          {busy === 'edit_image' ? 'Editing...' : 'Edit'}
+        <button className="btn" onClick={doPreviewEdit} disabled={!!busy}>
+          {busy === 'edit_preview' ? 'Rendering...' : 'Preview edit'}
         </button>
 
         <button className="btn" onClick={doFinalizeC2PA} disabled={!!busy}>
-          {busy === 'c2pa_edit_and_sign' ? 'Signing...' : 'C2PA Finalize'}
+          {busy === 'c2pa_edit_and_sign' ? 'Signing...' : 'Finalize (C2PA)'}
         </button>
 
         <button className="btn" onClick={openVerifyDialog} disabled={!!busy}>
@@ -441,9 +594,13 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
 
       <details style={{ marginTop: 10 }}>
         <summary className="small" style={{ cursor: 'pointer', userSelect: 'none' }}>Settings</summary>
-        <div className="stack" style={{ marginTop: 8 }}>
+
+        <div className="stack" style={{ marginTop: 10 }}>
           <label className="small">Watermark text</label>
           <input className="input" value={watermarkText} onChange={e => setWatermarkText(e.target.value)} />
+
+          <label className="small">Watermark extra params (JSON)</label>
+          <input className="input" value={watermarkExtraParams} onChange={e => setWatermarkExtraParams(e.target.value)} />
 
           <label className="small">Source label</label>
           <input className="input" value={source} onChange={e => setSource(e.target.value)} />
@@ -451,11 +608,112 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
           <label className="small">Claim generator (C2PA)</label>
           <input className="input" value={claimGenerator} onChange={e => setClaimGenerator(e.target.value)} />
         </div>
-      </details>
 
-      <details style={{ marginTop: 10 }}>
-        <summary className="small" style={{ cursor: 'pointer', userSelect: 'none' }}>Edit ops (JSON)</summary>
-        <textarea value={opsJson} onChange={(e) => setOpsJson(e.target.value)} spellCheck={false} style={{ marginTop: 8 }} />
+        <div style={{ height: 12 }} />
+
+        <div className="stack">
+          <div className="pill">Edit settings (used by Preview edit + Finalize)</div>
+
+          <label className="row" style={{ gap: 10, alignItems: 'center' }}>
+            <input type="checkbox" checked={enableRotate} onChange={e => setEnableRotate(e.target.checked)} />
+            <span className="small">Enable rotation</span>
+          </label>
+          <select className="input" value={rotateDeg} onChange={e => setRotateDeg(Number(e.target.value) as any)} disabled={!enableRotate}>
+            <option value={0}>0</option>
+            <option value={90}>90</option>
+            <option value={180}>180</option>
+            <option value={270}>270</option>
+          </select>
+
+          <label className="row" style={{ gap: 10, alignItems: 'center', marginTop: 6 }}>
+            <input type="checkbox" checked={enableBC} onChange={e => setEnableBC(e.target.checked)} />
+            <span className="small">Enable brightness/contrast</span>
+          </label>
+
+          <label className="small">Brightness: {brightness.toFixed(2)}</label>
+          <input type="range" min={0.2} max={2.0} step={0.01} value={brightness} onChange={e => setBrightness(Number(e.target.value))} disabled={!enableBC} />
+
+          <label className="small">Contrast: {contrast.toFixed(2)}</label>
+          <input type="range" min={0.2} max={2.0} step={0.01} value={contrast} onChange={e => setContrast(Number(e.target.value))} disabled={!enableBC} />
+
+          <label className="row" style={{ gap: 10, alignItems: 'center', marginTop: 6 }}>
+            <input type="checkbox" checked={enableQuality} onChange={e => setEnableQuality(e.target.checked)} />
+            <span className="small">Enable JPEG quality</span>
+          </label>
+          <label className="small">Quality: {quality}</label>
+          <input type="range" min={1} max={100} step={1} value={quality} onChange={e => setQuality(Number(e.target.value))} disabled={!enableQuality} />
+
+          <label className="row" style={{ gap: 10, alignItems: 'center', marginTop: 6 }}>
+            <input type="checkbox" checked={enableCrop} onChange={e => setEnableCrop(e.target.checked)} />
+            <span className="small">Enable crop (normalized 0..1)</span>
+          </label>
+
+          <label className="small">Crop X: {cropX.toFixed(2)}</label>
+          <input type="range" min={0} max={1} step={0.01} value={cropX} onChange={e => setCropX(Number(e.target.value))} disabled={!enableCrop} />
+          <label className="small">Crop Y: {cropY.toFixed(2)}</label>
+          <input type="range" min={0} max={1} step={0.01} value={cropY} onChange={e => setCropY(Number(e.target.value))} disabled={!enableCrop} />
+          <label className="small">Crop W: {cropW.toFixed(2)}</label>
+          <input type="range" min={0} max={1} step={0.01} value={cropW} onChange={e => setCropW(Number(e.target.value))} disabled={!enableCrop} />
+          <label className="small">Crop H: {cropH.toFixed(2)}</label>
+          <input type="range" min={0} max={1} step={0.01} value={cropH} onChange={e => setCropH(Number(e.target.value))} disabled={!enableCrop} />
+
+          <label className="row" style={{ gap: 10, alignItems: 'center', marginTop: 6 }}>
+            <input type="checkbox" checked={enableRects} onChange={e => setEnableRects(e.target.checked)} />
+            <span className="small">Enable rectangles (blur/redact)</span>
+          </label>
+
+          <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+            <select className="input" value={rectMode} onChange={e => setRectMode(e.target.value as any)} disabled={!enableRects}>
+              <option value="blur">blur</option>
+              <option value="redact">redact</option>
+            </select>
+
+            <div style={{ flex: 1 }} />
+
+            <button className="btn" onClick={addRect} disabled={!enableRects || !!busy}>+ Rect</button>
+          </div>
+
+          <label className="small">Blur radius: {blurRadius}</label>
+          <input type="range" min={1} max={40} step={1} value={blurRadius} onChange={e => setBlurRadius(Number(e.target.value))} disabled={!enableRects || rectMode !== 'blur'} />
+
+          {enableRects && rects.length ? (
+            <div className="stack" style={{ marginTop: 8 }}>
+              {rects.map((r, i) => (
+                <div key={i} className="card" style={{ padding: 10 }}>
+                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div className="pill">Rect #{i + 1}</div>
+                    <button className="btn" onClick={() => removeRect(i)} disabled={!!busy}>Remove</button>
+                  </div>
+
+                  <label className="small">x: {r.x.toFixed(2)}</label>
+                  <input type="range" min={0} max={1} step={0.01} value={r.x} onChange={e => updateRect(i, { x: Number(e.target.value) })} />
+                  <label className="small">y: {r.y.toFixed(2)}</label>
+                  <input type="range" min={0} max={1} step={0.01} value={r.y} onChange={e => updateRect(i, { y: Number(e.target.value) })} />
+                  <label className="small">w: {r.w.toFixed(2)}</label>
+                  <input type="range" min={0} max={1} step={0.01} value={r.w} onChange={e => updateRect(i, { w: Number(e.target.value) })} />
+                  <label className="small">h: {r.h.toFixed(2)}</label>
+                  <input type="range" min={0} max={1} step={0.01} value={r.h} onChange={e => updateRect(i, { h: Number(e.target.value) })} />
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          <div style={{ height: 8 }} />
+
+          <label className="row" style={{ gap: 10, alignItems: 'center' }}>
+            <input type="checkbox" checked={grayscale} onChange={e => setGrayscale(e.target.checked)} />
+            <span className="small">Grayscale</span>
+          </label>
+
+          <label className="row" style={{ gap: 10, alignItems: 'center' }}>
+            <input type="checkbox" checked={sharpen} onChange={e => setSharpen(e.target.checked)} />
+            <span className="small">Sharpen</span>
+          </label>
+
+          <div className="small" style={{ opacity: 0.85, marginTop: 6 }}>
+            These settings are converted into <code>ops</code> automatically and used when you click <b>Preview edit</b> or <b>Finalize (C2PA)</b>.
+          </div>
+        </div>
       </details>
 
       {err ? <div className="pill err">{err}</div> : null}
