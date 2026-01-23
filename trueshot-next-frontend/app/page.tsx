@@ -1,109 +1,101 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
-import { CameraPanel, CameraCapture } from './components/CameraPanel';
-import { WorkflowPanel } from './components/workflow/WorkflowPanel';
-import type { ResultItem } from './components/workflow/types';
+import React, { useRef, useState } from 'react';
+import { CameraPanel, type CameraHandle } from './components/CameraPanel';
+import { DownloadsPanel, type DownloadItem, type ResultItem } from './components/DownloadsPanel';
 import { ResultsPanel } from './components/ResultsPanel';
-import { DownloadsPanel } from './components/DownloadsPanel';
 
 export default function Page() {
-  const [capture, setCapture] = useState<CameraCapture | null>(null);
-  const [status, setStatus] = useState<string | null>(null);
-  const [results, setResults] = useState<ResultItem[]>([]);
-  const [downloads, setDownloads] = useState<Array<{ label: string; url: string }>>([]);
+  const camRef = useRef<CameraHandle | null>(null);
 
-  const activeFile = useMemo(() => {
-    if (!capture) return null;
-    return { blob: capture.blob, filename: capture.filename };
-  }, [capture]);
+  const [downloads, setDownloads] = useState<DownloadItem[]>([]);
+  const [results, setResults] = useState<ResultItem[]>([]);
 
   function addResults(items: ResultItem[]) {
-    // newest on top
     setResults(prev => [...items, ...prev]);
   }
 
-  function addDownloads(items: Array<{ label: string; url: string }>) {
+  function addDownloads(items: DownloadItem[]) {
     setDownloads(prev => {
       const merged = [...items, ...prev];
-      const seen = new Set<string>();
-      return merged.filter(x => {
-        const key = x.url;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
+
+      const byUrl = new Map<string, DownloadItem>();
+      for (const it of merged) {
+        const existing = byUrl.get(it.url);
+        if (!existing) byUrl.set(it.url, it);
+        else {
+          byUrl.set(it.url, {
+            ...existing,
+            ...it,
+            blob: it.blob ?? existing.blob,
+            filename: it.filename ?? existing.filename,
+            mime: it.mime ?? existing.mime,
+          });
+        }
+      }
+      return Array.from(byUrl.values());
+    });
+  }
+
+  async function takePhoto(): Promise<DownloadItem> {
+    const cam = camRef.current;
+    if (!cam) throw new Error('Camera not ready');
+
+    const cap = await cam.takePhoto();
+    return {
+      label: 'original_photo',
+      url: cap.previewUrl,
+      blob: cap.blob,
+      mime: cap.blob.type || 'image/jpeg',
+      filename: cap.filename,
+    };
+  }
+
+  function clearDownloads() {
+    setDownloads(prev => {
+      for (const d of prev) {
+        if (d.url.startsWith('blob:')) {
+          try { URL.revokeObjectURL(d.url); } catch {}
+        }
+      }
+      return [];
     });
   }
 
   return (
     <main>
       <h1>Trueshot</h1>
-      <p className="sub">
-        Next.js frontend that matches the NiceGUI workflow (Camera → Take picture → Workflow actions),
-        calling your existing Python Azure Functions.
-      </p>
 
-      <div className="grid">
-        <div className="stack">
-          <div className="card">
-            <h2>Camera</h2>
-            <CameraPanel
-              onCapture={(cap) => {
-                setCapture(cap);
-                setStatus(`captured ${cap.width}x${cap.height}`);
-              }}
-            />
-          </div>
+      <div className="stack" style={{ gap: 14 }}>
+        <div className="card">
+          <details open>
+            <summary className="row" style={{ cursor: 'pointer', userSelect: 'none' }}>
+              <span style={{ fontWeight: 800 }}>Camera</span>
+            </summary>
+            <div style={{ marginTop: 12 }}>
+              <CameraPanel ref={camRef} />
+            </div>
+          </details>
+        </div>
 
-          <div className="card">
-            <h2>Preview</h2>
-            {capture ? (
-              <div className="stack">
-                <div className="videoWrap">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img className="preview" src={capture.previewUrl} alt="Captured preview" />
-                </div>
-                <div className="row">
-                  <span className="pill">{capture.filename}</span>
-                  <span className="pill">{capture.width}×{capture.height}</span>
-                  <button className="btn danger" onClick={() => setCapture(null)}>Clear</button>
-                </div>
-              </div>
-            ) : (
-              <div className="small">No capture yet.</div>
-            )}
-          </div>
-
-          <div className="card">
-            <h2>Workflow</h2>
-            <WorkflowPanel
-              currentFile={activeFile}
-              onResults={addResults}
-              onStatus={setStatus}
-              onDownloads={addDownloads}
-            />
+        <div className="card">
+          <h2>Downloads</h2>
+          <DownloadsPanel
+            downloads={downloads}
+            onAddDownloads={addDownloads}
+            onResults={addResults}
+            onTakePhoto={takePhoto}
+          />
+          <div className="row" style={{ marginTop: 10 }}>
+            <button className="btn" onClick={clearDownloads}>Clear downloads</button>
           </div>
         </div>
 
-        <div className="stack">
-          <div className="card">
-            <h2>Status</h2>
-            {status ? <div className="pill">{status}</div> : <div className="small">No status.</div>}
-            <div className="row" style={{ marginTop: 10 }}>
-              <button className="btn" onClick={() => setStatus(null)}>Clear</button>
-              <button className="btn" onClick={() => { setResults([]); setDownloads([]); }}>Clear results</button>
-            </div>
-          </div>
-
-          <div className="card">
-            <h2>Downloads</h2>
-            <DownloadsPanel downloads={downloads} />
-          </div>
-
-          <div className="card">
-            <h2>Results</h2>
-            <ResultsPanel items={results} />
+        <div className="card">
+          <h2>Results</h2>
+          <ResultsPanel items={results} />
+          <div className="row" style={{ marginTop: 10 }}>
+            <button className="btn" onClick={() => setResults([])}>Clear results</button>
           </div>
         </div>
       </div>

@@ -1,0 +1,63 @@
+[1mdiff --git a/trueshot-next-frontend/app/page.tsx b/trueshot-next-frontend/app/page.tsx[m
+[1mindex 8229104..981412c 100644[m
+[1m--- a/trueshot-next-frontend/app/page.tsx[m
+[1m+++ b/trueshot-next-frontend/app/page.tsx[m
+[36m@@ -2,8 +2,8 @@[m
+ [m
+ import React, { useMemo, useState } from 'react';[m
+ import { CameraPanel, CameraCapture } from './components/CameraPanel';[m
+[31m-import { WorkflowPanel } from './components/workflow/WorkflowPanel';[m
+[31m-import type { ResultItem } from './components/workflow/types';[m
+[32m+[m[32mimport { WorkflowPanel } from '@/components/workflow/WorkflowPanel';[m
+[32m+[m[32mimport type { ResultItem } from '@/components/workflow/types';[m
+ import { ResultsPanel } from './components/ResultsPanel';[m
+ import { DownloadsPanel } from './components/DownloadsPanel';[m
+ [m
+[1mdiff --git a/trueshot-next-frontend/lib/api.ts b/trueshot-next-frontend/lib/api.ts[m
+[1mindex ddb6d6b..3ad7fb0 100644[m
+[1m--- a/trueshot-next-frontend/lib/api.ts[m
+[1m+++ b/trueshot-next-frontend/lib/api.ts[m
+[36m@@ -24,31 +24,6 @@[m [mfunction toAbsoluteUrl(path: string): URL {[m
+   );[m
+ }[m
+ [m
+[31m-export async function postJson(action: string, body: any, query?: Record<string, string>): Promise<any> {[m
+[31m-  const url = new URL(buildActionUrl(action), typeof window === 'undefined' ? 'http://localhost' : window.location.origin);[m
+[31m-  if (query) {[m
+[31m-    for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);[m
+[31m-  }[m
+[31m-[m
+[31m-  const r = await fetch(url.toString(), {[m
+[31m-    method: 'POST',[m
+[31m-    headers: { 'content-type': 'application/json' },[m
+[31m-    body: JSON.stringify(body ?? {}),[m
+[31m-  });[m
+[31m-[m
+[31m-  const text = await r.text();[m
+[31m-[m
+[31m-  let parsed: any = null;[m
+[31m-  try { parsed = JSON.parse(text); } catch { /* ignore */ }[m
+[31m-[m
+[31m-  if (!r.ok) {[m
+[31m-    const msg = parsed?.error || parsed?.message || text || `HTTP ${r.status}`;[m
+[31m-    throw new Error(msg);[m
+[31m-  }[m
+[31m-[m
+[31m-  return parsed ?? text;[m
+[31m-}[m
+[31m-[m
+ [m
+ async function parseJsonOrText(r: Response): Promise<any> {[m
+   const text = await r.text();[m
+[1mdiff --git a/trueshot-next-frontend/package-lock.json b/trueshot-next-frontend/package-lock.json[m
+[1mindex cdfb4b5..424845e 100644[m
+[1m--- a/trueshot-next-frontend/package-lock.json[m
+[1m+++ b/trueshot-next-frontend/package-lock.json[m
+[36m@@ -1975,6 +1975,7 @@[m
+       "integrity": "sha512-whOE1HFo/qJDyX4SnXzP4N6zOWn79WhnCUY/iDR0mPfQZO8wcYE4JClzI2oZrhBnnMUCBCHZhO6VQyoBU95mZA==",[m
+       "dev": true,[m
+       "license": "MIT",[m
+[32m+[m[32m      "peer": true,[m
+       "dependencies": {[m
+         "@rtsao/scc": "^1.1.0",[m
+         "array-includes": "^3.1.9",[m
