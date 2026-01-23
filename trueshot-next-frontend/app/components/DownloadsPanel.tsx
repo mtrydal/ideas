@@ -112,8 +112,8 @@ function parseJsonObject(s: string): Record<string, string> {
   }
 }
 
-/** ---- Edit settings -> ops builder (Streamlit-like, plus a few extras) ---- */
-type Rect = { x: number; y: number; w: number; h: number }; // normalized 0..1
+/** ---- Edit settings -> ops builder ---- */
+type Rect = { x: number; y: number; w: number; h: number };
 type RectMode = 'blur' | 'redact';
 
 function clamp01(x: number) {
@@ -125,11 +125,11 @@ function buildOps(cfg: {
   rotateDeg: 0 | 90 | 180 | 270;
 
   enableBC: boolean;
-  brightness: number; // 0.2..2.0
-  contrast: number;   // 0.2..2.0
+  brightness: number;
+  contrast: number;
 
   enableQuality: boolean;
-  quality: number; // 1..100
+  quality: number;
 
   enableCrop: boolean;
   cropX: number;
@@ -139,10 +139,9 @@ function buildOps(cfg: {
 
   enableRects: boolean;
   rectMode: RectMode;
-  blurRadius: number; // 1..40
+  blurRadius: number;
   rects: Rect[];
 
-  // extras
   grayscale: boolean;
   sharpen: boolean;
 }): any {
@@ -162,15 +161,12 @@ function buildOps(cfg: {
   }
 
   if (cfg.enableCrop) {
-    const x = clamp01(cfg.cropX);
-    const y = clamp01(cfg.cropY);
-    const w = clamp01(cfg.cropW);
-    const h = clamp01(cfg.cropH);
-
-    // backend expects px in python; your Azure function already accepts px.
-    // We don't know image size here, so we send normalized crop for now
-    // If your backend only accepts px, tell me and I’ll add client-side img size calc.
-    ops.crop_norm = { x, y, w, h };
+    ops.crop_norm = {
+      x: clamp01(cfg.cropX),
+      y: clamp01(cfg.cropY),
+      w: clamp01(cfg.cropW),
+      h: clamp01(cfg.cropH),
+    };
   }
 
   if (cfg.enableRects) {
@@ -189,20 +185,35 @@ function buildOps(cfg: {
 
   return ops;
 }
-/** ----------------------------------------------------------------------- */
+/** ------------------------------------- */
+
+function isPreviewLike(label: string) {
+  const l = (label || '').toLowerCase();
+  return l.includes('edited_preview') || l.includes('preview');
+}
+
+function isWatermarked(label: string) {
+  const l = (label || '').toLowerCase();
+  return l.includes('watermarked');
+}
 
 export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePhoto }: Props) {
   const [idx, setIdx] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  // Streamlit-like settings
+  // Settings (watermark/store/sign)
   const [watermarkText, setWatermarkText] = useState('Trueshot');
   const [watermarkExtraParams, setWatermarkExtraParams] = useState<string>('{}');
   const [source, setSource] = useState('nextjs-ui');
   const [claimGenerator, setClaimGenerator] = useState('trueshot-next/0.1');
 
-  // Edit settings (richer UI)
+  // Key new toggle:
+  // If current image is already a preview, we default to signing as-is (no ops),
+  // to avoid double-rotation etc. This toggle lets you override.
+  const [applyEditsOnFinalize, setApplyEditsOnFinalize] = useState(true);
+
+  // Edit settings (rich UI)
   const [enableRotate, setEnableRotate] = useState(false);
   const [rotateDeg, setRotateDeg] = useState<0 | 90 | 180 | 270>(0);
 
@@ -252,25 +263,20 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
     return buildOps({
       enableRotate,
       rotateDeg,
-
       enableBC,
       brightness,
       contrast,
-
       enableQuality,
       quality,
-
       enableCrop,
       cropX,
       cropY,
       cropW,
       cropH,
-
       enableRects,
       rectMode,
       blurRadius,
       rects,
-
       grayscale,
       sharpen,
     });
@@ -288,23 +294,6 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
       const msg = e?.message || String(e);
       setErr(msg);
       pushResult('take_photo', { error: msg });
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function doHash() {
-    if (!current) return;
-    setErr(null);
-    setBusy('hash_image');
-    try {
-      const { blob, filename } = await ensureBlob(current);
-      const res = await postMultipart('hash_image', blob, filename);
-      pushResult('hash_image', res);
-    } catch (e: any) {
-      const msg = e?.message || String(e);
-      setErr(msg);
-      pushResult('hash_image', { error: msg });
     } finally {
       setBusy(null);
     }
@@ -352,6 +341,7 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
   }
 
   async function doStore() {
+    // keep this since you might still want store without signing
     if (!current) return;
     setErr(null);
     setBusy('store_image');
@@ -382,6 +372,8 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
         },
       ]);
 
+      // store still expects original hash pkg in your backend contract
+      // (we keep it; removing it requires changing the Azure function contract)
       const originalPkg = await postMultipart('hash_image', originalBlob, filename);
       pushResult('original_hash_package', originalPkg);
 
@@ -441,9 +433,15 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
     if (!current) return;
     setErr(null);
     setBusy('c2pa_edit_and_sign');
+
     try {
       const { blob, filename } = await ensureBlob(current);
-      const ops = currentOps();
+
+      // ✅ Critical fix:
+      // If current is already a preview image, do NOT re-apply ops (avoid double rotate etc).
+      // You can override with "Apply edits on finalize".
+      const isPreview = isPreviewLike(current.label);
+      const ops = (!applyEditsOnFinalize || isPreview) ? {} : currentOps();
 
       const res = await postMultipart('c2pa_edit_and_sign', blob, filename, {
         include_bytes: 'true',
@@ -538,6 +536,13 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
     );
   }
 
+  const currentLabel = current?.label || '';
+  const hint = isPreviewLike(currentLabel)
+    ? 'Finalize will sign the preview as-is (no extra edits) to avoid double-rotation.'
+    : isWatermarked(currentLabel)
+      ? 'Finalize will apply edit settings to the current watermarked image (unless you disable it).'
+      : 'Finalize will apply edit settings to the current image (unless you disable it).';
+
   return (
     <div className="stack">
       <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -560,10 +565,6 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
       <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
         <button className="btn primary" onClick={doTakePhoto} disabled={!!busy}>
           {busy === 'take_photo' ? 'Taking...' : 'Take photo'}
-        </button>
-
-        <button className="btn" onClick={doHash} disabled={!!busy}>
-          {busy === 'hash_image' ? 'Hashing...' : 'Hash'}
         </button>
 
         <button className="btn" onClick={doWatermark} disabled={!!busy}>
@@ -615,6 +616,16 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
           <div className="pill">Edit settings (used by Preview edit + Finalize)</div>
 
           <label className="row" style={{ gap: 10, alignItems: 'center' }}>
+            <input
+              type="checkbox"
+              checked={applyEditsOnFinalize}
+              onChange={e => setApplyEditsOnFinalize(e.target.checked)}
+            />
+            <span className="small">Apply edits on Finalize</span>
+          </label>
+          <div className="small" style={{ opacity: 0.85 }}>{hint}</div>
+
+          <label className="row" style={{ gap: 10, alignItems: 'center', marginTop: 10 }}>
             <input type="checkbox" checked={enableRotate} onChange={e => setEnableRotate(e.target.checked)} />
             <span className="small">Enable rotation</span>
           </label>
@@ -709,10 +720,6 @@ export function DownloadsPanel({ downloads, onAddDownloads, onResults, onTakePho
             <input type="checkbox" checked={sharpen} onChange={e => setSharpen(e.target.checked)} />
             <span className="small">Sharpen</span>
           </label>
-
-          <div className="small" style={{ opacity: 0.85, marginTop: 6 }}>
-            These settings are converted into <code>ops</code> automatically and used when you click <b>Preview edit</b> or <b>Finalize (C2PA)</b>.
-          </div>
         </div>
       </details>
 

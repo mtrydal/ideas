@@ -12,23 +12,19 @@ export type ResultItem = {
 function truthyOk(data: any): boolean {
   if (!data || typeof data !== 'object') return false;
 
-  // common explicit flags
   if (data.ok === true) return true;
   if (data.verified === true) return true;
 
-  // your store response format
   const status = typeof data.status === 'string' ? data.status.toLowerCase() : '';
   const result = typeof data.result === 'string' ? data.result.toLowerCase() : '';
   if (status === 'ok' || result === 'ok') return true;
 
-  // nested result object often contains action/id
   if (data.result && typeof data.result === 'object') {
     const action = typeof data.result.action === 'string' ? data.result.action.toLowerCase() : '';
     if (action === 'inserted' || action === 'updated' || action === 'stored') return true;
     if (data.result.id != null) return true;
   }
 
-  // sometimes just returns id/created
   if (data.id != null || data.created_at) return true;
 
   return false;
@@ -82,13 +78,16 @@ export function ResultsPanel({ items }: { items: ResultItem[] }) {
     else setIdx(i => Math.min(Math.max(i, 0), items.length - 1));
   }, [items.length]);
 
+  // ✅ Always compute "current" safely and call hooks unconditionally
+  const current = items.length ? items[idx] : ({ title: '', data: null, ts: Date.now() } as ResultItem);
+
+  const status = useMemo(() => statusMessage(current.title, current.data), [current.title, current.data]);
+
+  // Now it is safe to conditionally render
   if (!items.length) return <div className="small">No results yet.</div>;
 
-  const current = items[idx];
   const canPrev = idx > 0;
   const canNext = idx < items.length - 1;
-
-  const status = useMemo(() => statusMessage(current.title, current.data), [current]);
 
   return (
     <div className="stack">
